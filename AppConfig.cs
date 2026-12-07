@@ -27,6 +27,8 @@ public sealed class AppConfig
 
     public bool RestorePlanOnExit { get; set; } = true;
     public bool MinimizeToTray { get; set; } = true;
+    public bool CloseToTray { get; set; } = true;      // Schließen-Kreuz -> weiter im Infobereich
+    public bool TrayHintShown { get; set; }
     public string? OriginalPlanGuid { get; set; }
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DellLuefter");

@@ -36,14 +36,50 @@ public sealed class MainForm : Form
     private CheckBox _chkManualTurbo = null!, _chkAuto = null!, _chkHeatBat = null!, _chkQpTurbo = null!, _chkRestore = null!;
     private NumericUpDown _numTemp = null!, _numHyst = null!, _numLoad = null!, _numWin = null!, _numInt = null!, _numQpCpu = null!;
     private readonly NotifyIcon _tray = new();
+    private ToolStripMenuItem _miStatus = null!, _miProfiles = null!, _miAuto = null!, _miAutostart = null!;
+    private CheckBox _chkAutostart = null!, _chkCloseToTray = null!;
+    private bool _suppressAutostart, _ready, _initStarted, _startHidden;
+    private readonly bool _initHidden;
+    private SensorSnapshot? _lastSnap;
+    private RegisteredWaitHandle? _showWait;
 
-    public MainForm()
+    public MainForm(bool startHidden = false, EventWaitHandle? showEvent = null)
     {
+        _startHidden = _initHidden = startHidden;
         BuildUi();
-        Load += OnLoadAsync;
+        Load += (_, _) => StartInit();
         FormClosing += OnClosing;
-        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized && _cfg.MinimizeToTray) { Hide(); _tray.Visible = true; } };
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized && _cfg.MinimizeToTray) Hide(); };
         _timer.Tick += async (_, _) => await TickAsync();
+        _tray.Visible = true;   // Symbol im Infobereich ist immer sichtbar
+
+        // Zweiter Programmstart -> dieses Fenster anzeigen
+        if (showEvent != null)
+            _showWait = ThreadPool.RegisterWaitForSingleObject(showEvent, (_, _) =>
+            {
+                if (IsHandleCreated) BeginInvoke(RestoreFromTray);
+            }, null, Timeout.Infinite, false);
+    }
+
+    /// <summary>Start mit --tray: Fenster-Handle erzeugen, aber nicht anzeigen.</summary>
+    protected override void SetVisibleCore(bool value)
+    {
+        if (_startHidden)
+        {
+            _startHidden = false;
+            if (!IsHandleCreated) CreateHandle();
+            base.SetVisibleCore(false);
+            StartInit();
+            return;
+        }
+        base.SetVisibleCore(value);
+    }
+
+    private void StartInit()
+    {
+        if (_initStarted) return;
+        _initStarted = true;
+        BeginInvoke(new Action(async () => await InitAsync()));
     }
 
     // ================================================================ UI-Aufbau
@@ -124,8 +160,15 @@ public sealed class MainForm : Form
         _chkRestore = new CheckBox { Text = "Beim Beenden Original-Energieplan", Location = new Point(300, 228), Size = new Size(310, 22), Checked = _cfg.RestorePlanOnExit };
         gbA.Controls.Add(_chkRestore);
 
+        // --- Hintergrundbetrieb
+        var gbB = Group("Hintergrundbetrieb", 10, 690, 620, 50);
+        _chkAutostart = new CheckBox { Text = "Mit Windows starten (Adminrechte, ohne UAC-Abfrage)", Location = new Point(12, 20), Size = new Size(345, 22) };
+        gbB.Controls.Add(_chkAutostart);
+        _chkCloseToTray = new CheckBox { Text = "Schließen → im Infobereich weiterlaufen", Location = new Point(362, 20), Size = new Size(250, 22), Checked = _cfg.CloseToTray };
+        gbB.Controls.Add(_chkCloseToTray);
+
         // --- Log + Buttons
-        _log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(10, 694), Size = new Size(620, 122), Font = new Font("Consolas", 8.5F) };
+        _log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(10, 746), Size = new Size(620, 70), Font = new Font("Consolas", 8.5F) };
         Controls.Add(_log);
         var btnDiag = new Button { Text = "Sensor-Diagnose speichern", Location = new Point(10, 822), Size = new Size(190, 30) };
         btnDiag.Click += (_, _) => SaveDiagnose();
@@ -152,15 +195,47 @@ public sealed class MainForm : Form
         _tray.Icon = AppIcon.Small;
         _tray.Text = "Dell Lüftersteuerung";
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Öffnen", null, (_, _) => RestoreFromTray());
-        menu.Items.Add("Beenden", null, (_, _) => { _reallyExit = true; Close(); });
+        _miStatus = new ToolStripMenuItem("Dell Lüftersteuerung – startet …") { Enabled = false };
+        _miProfiles = new ToolStripMenuItem("Profil");
+        _miAuto = new ToolStripMenuItem("Automatik");
+        _miAuto.Click += (_, _) => _chkAuto.Checked = !_chkAuto.Checked;
+        _miAutostart = new ToolStripMenuItem("Mit Windows starten (Admin)");
+        _miAutostart.Click += (_, _) => _chkAutostart.Checked = !_chkAutostart.Checked;
+        var miOpen = new ToolStripMenuItem("Öffnen", null, (_, _) => RestoreFromTray()) { Font = new Font(menu.Font, FontStyle.Bold) };
+        var miExit = new ToolStripMenuItem("Beenden", null, (_, _) => { _reallyExit = true; Close(); });
+        menu.Items.AddRange(new ToolStripItem[] { _miStatus, new ToolStripSeparator(), _miProfiles, _miAuto, _miAutostart, new ToolStripSeparator(), miOpen, miExit });
+        menu.Opening += (_, _) => RefreshTrayMenu();
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => RestoreFromTray();
 
         ResumeLayout(false);
     }
 
-    private void RestoreFromTray() { Show(); WindowState = FormWindowState.Normal; Activate(); _tray.Visible = false; }
+    private void RestoreFromTray()
+    {
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        BringToFront();
+    }
+
+    private void RefreshTrayMenu()
+    {
+        _miProfiles.Enabled = _miAuto.Enabled = _miAutostart.Enabled = _ready;
+        _miAuto.Checked = _chkAuto.Checked;
+        _miAutostart.Checked = _chkAutostart.Checked;
+        foreach (ToolStripMenuItem mi in _miProfiles.DropDownItems.OfType<ToolStripMenuItem>())
+            mi.Checked = (string?)mi.Tag == _currentKey;
+        _miStatus.Text = StatusLine();
+    }
+
+    private string StatusLine()
+    {
+        if (!_ready) return "Dell Lüftersteuerung – startet …";
+        var t = _lastSnap?.CpuTemp != null ? $" · {_lastSnap.CpuTemp:0} °C" : "";
+        var l = _avgLoad != null ? $" · Last {_avgLoad} %" : "";
+        return $"{Profiles.Display(_currentKey)}{t}{l}{(_chkAuto.Checked ? " · Auto" : "")}";
+    }
 
     private GroupBox Group(string text, int x, int y, int w, int h)
     {
@@ -183,9 +258,9 @@ public sealed class MainForm : Form
         new() { Location = new Point(x, y), Size = new Size(65, 23), Minimum = min, Maximum = max, Value = Math.Clamp(val, min, max) };
 
     // ================================================================ Start
-    private async void OnLoadAsync(object? sender, EventArgs e)
+    private async Task InitAsync()
     {
-        Log("Starte …");
+        Log(_initHidden ? "Starte im Infobereich …" : "Starte …");
         await Task.Run(() => { _bios.Initialize(); _sensors.Initialize(); });
 
         if (_bios.Available)
@@ -213,13 +288,26 @@ public sealed class MainForm : Form
         _cfg.OriginalPlanGuid = _originalPlan.ToString();
         _currentKey = active == PowerPlan.QuietPlusGuid ? Profiles.Manual : (_currentBios ?? Profiles.Standard);
 
-        // Profil-Buttons
+        // Profil-Buttons + Tray-Untermenü
         foreach (var k in _keys)
         {
             var b = new Button { Text = Profiles.Display(k), Tag = k, Size = new Size(112, 34) };
             b.Click += async (s, _) => await ApplyProfileAsync((string)((Button)s!).Tag!, "manuell", disableAuto: true);
             _flowProfiles.Controls.Add(b);
+            var mi = new ToolStripMenuItem(Profiles.Display(k)) { Tag = k };
+            mi.Click += async (s, _) => await ApplyProfileAsync((string)((ToolStripMenuItem)s!).Tag!, "Infobereich", disableAuto: true);
+            _miProfiles.DropDownItems.Add(mi);
         }
+
+        // Hintergrundbetrieb
+        var (autoOn, autoCmd) = await Task.Run(() => (Autostart.IsEnabled(), Autostart.RegisteredCommand()));
+        SetAutostartCheck(autoOn);
+        if (autoOn && autoCmd != null && !File.Exists(autoCmd))
+            Log($"Hinweis: Autostart-Aufgabe zeigt auf fehlende Datei {autoCmd} – Autostart aus- und wieder einschalten.");
+        else if (autoOn && !Autostart.RunningFromInstallDir)
+            Log("Hinweis: Autostart startet die installierte Kopie unter " + Autostart.InstallDir + ". Nach einem Update Autostart einmal aus- und einschalten, um sie zu ersetzen.");
+        _chkAutostart.CheckedChanged += async (_, _) => { if (!_suppressAutostart) await SetAutostartAsync(_chkAutostart.Checked); };
+        _chkCloseToTray.CheckedChanged += (_, _) => SaveUiConfig();
         // Combos
         foreach (var v in _bios.PossibleValues) _cbManualBios.Items.Add(Profiles.Display(v));
         _cbManualBios.Enabled = _bios.Available;
@@ -242,8 +330,33 @@ public sealed class MainForm : Form
         foreach (var k in new[] { _chkHeatBat, _chkQpTurbo, _chkRestore, _chkManualTurbo }) k.CheckedChanged += (_, _) => SaveUiConfig();
 
         UpdateProfileLabel();
+        _ready = true;
         await TickAsync();
         _timer.Start();
+    }
+
+    private void SetAutostartCheck(bool on)
+    {
+        _suppressAutostart = true;
+        _chkAutostart.Checked = on;
+        _suppressAutostart = false;
+    }
+
+    private async Task SetAutostartAsync(bool on)
+    {
+        _chkAutostart.Enabled = false;
+        try
+        {
+            var (ok, msg) = await Task.Run(() => on ? Autostart.Enable() : Autostart.Disable());
+            Log(msg);
+            if (!ok)
+            {
+                if (Visible) MessageBox.Show(this, msg, "Autostart", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else _tray.ShowBalloonTip(5000, "Autostart", msg.Length > 250 ? msg[..250] : msg, ToolTipIcon.Warning);
+            }
+            SetAutostartCheck(await Task.Run(Autostart.IsEnabled));
+        }
+        finally { _chkAutostart.Enabled = true; }
     }
 
     private static void SelectCombo(ComboBox c, List<string> keys, string? key)
@@ -261,6 +374,7 @@ public sealed class MainForm : Form
         try
         {
             var s = await Task.Run(_sensors.Read);
+            _lastSnap = s;
             UpdateStatus(s);
             if (!_applying) await RunAutomaticAsync(s);
         }
@@ -454,6 +568,7 @@ public sealed class MainForm : Form
         _cfg.QuietPlusTurbo = _chkQpTurbo.Checked;
         _cfg.HeatRuleOnBattery = _chkHeatBat.Checked;
         _cfg.RestorePlanOnExit = _chkRestore.Checked;
+        _cfg.CloseToTray = _chkCloseToTray.Checked;
         _cfg.Save();
     }
 
@@ -467,17 +582,22 @@ public sealed class MainForm : Form
 
     private void OnClosing(object? sender, FormClosingEventArgs e)
     {
-        // Schließen-Kreuz bei aktiver Automatik -> in den Infobereich
-        if (!_reallyExit && e.CloseReason == CloseReason.UserClosing && _chkAuto.Checked && _cfg.MinimizeToTray)
+        // Schließen-Kreuz -> weiter im Infobereich (Beenden nur über Menü/Button)
+        if (!_reallyExit && e.CloseReason == CloseReason.UserClosing && _chkCloseToTray.Checked)
         {
             e.Cancel = true;
             Hide();
-            _tray.Visible = true;
-            _tray.ShowBalloonTip(2000, "Dell Lüftersteuerung", "Läuft im Hintergrund weiter (Automatik aktiv).", ToolTipIcon.Info);
+            if (!_cfg.TrayHintShown)
+            {
+                _tray.ShowBalloonTip(3000, "Dell Lüftersteuerung", "Läuft im Infobereich weiter. Beenden über Rechtsklick auf das Symbol.", ToolTipIcon.Info);
+                _cfg.TrayHintShown = true;
+                _cfg.Save();
+            }
             return;
         }
         _timer.Stop();
-        SaveUiConfig();
+        _showWait?.Unregister(null);
+        if (_ready) SaveUiConfig();
         if (_chkRestore.Checked && PowerPlan.GetActive() == PowerPlan.QuietPlusGuid)
             PowerPlan.Activate(_originalPlan);
         _tray.Visible = false;
