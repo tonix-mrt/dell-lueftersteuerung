@@ -1,0 +1,8 @@
+bin/
+obj/
+release/
+pub/
+*.user
+*.suo
+.vs/
+*.pdb
