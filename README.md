@@ -10,7 +10,7 @@ Windows-App (C# / .NET 8, WinForms) zur Steuerung der Thermalprofile eines **Del
 - **Leise+**: BIOS-Profil „Leise“ plus eine Kopie des Energieplans mit begrenzter CPU-Leistung und deaktiviertem Turbo – weniger Abwärme, leisere Lüfter
 - **Manuelle Steuerung**: BIOS-Profil, Turbo und maximale CPU-Leistung (20–100 %)
 - **Automatik** nach Netzteil/Akku sowie Temperatur/CPU-Last, mit Hysterese und Mindestabstand zwischen BIOS-Schreibzugriffen
-- **Sensoren (experimentell)**: Dell Data Vault (DDV) per WMI und Roh-WMI (`WmiExecuteMethodW`) für Temperaturen, Lüfterdrehzahl und Akku-Temperatur; ACPI-Thermalzonen als Fallback
+- **Sensoren**: Dell Data Vault (DDV) per WMI und Roh-WMI (`WmiExecuteMethodW`) für Temperaturen, Lüfterdrehzahl und Akku-Temperatur; ACPI-Thermalzonen als Fallback
 - **Infobereich (System-Tray)**: Symbol mit Status (Profil, Temperatur, Last), Profilwechsel, Automatik und Autostart per Rechtsklick; das Schließen-Kreuz lässt die App im Hintergrund weiterlaufen
 - **Autostart mit Adminrechten**: Aufgabe `DellLuefter` in der Aufgabenplanung („Bei Anmeldung“, „Mit höchsten Privilegien“, ohne Laufzeitlimit, auch im Akkubetrieb, Neustart bei Fehler). Die EXE wird dafür nach `%ProgramFiles%\DellLuefter` kopiert und mit `--tray` gestartet.
 - Sensor-Diagnose, Einstellungen und Log unter `%APPDATA%\DellLuefter`

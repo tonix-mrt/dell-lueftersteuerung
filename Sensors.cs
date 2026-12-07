@@ -253,8 +253,20 @@ public sealed class Sensors : IDisposable
         0x22 => "Speicher",
         0x33 => "Sonstige",
         0x44 => "Umgebung",
+        0xFF => "Unbekannt",
         _ => $"0x{type:X2}"
     };
+
+    /// <summary>
+    /// Anzahl vollständiger Einträge. DDV hängt ein 0xFF-Abschlussbyte an (Länge = n·Größe + 1);
+    /// dann zählt die Länge, nicht das erste 0xFF – Typ 0xFF kommt auch als echter Sensor vor
+    /// (PB16250, BIOS 2.19: 7 Einträge, der letzte mit Typ 0xFF).
+    /// </summary>
+    private static int EntryCount(byte[] b, int size, out bool byLength)
+    {
+        byLength = b.Length % size == 1 && b[^1] == 0xFF;
+        return b.Length / size;
+    }
 
     public static List<(string Name, int Celsius)> ParseThermal(byte[] raw)
     {
@@ -262,14 +274,26 @@ public sealed class Sensors : IDisposable
         foreach (var b in new[] { StripHeader(raw), raw })
         {
             res.Clear();
-            for (int i = 0; i + 5 <= b.Length; i += 5)
+            int n = EntryCount(b, 5, out bool byLength);
+            for (int k = 0; k < n; k++)
             {
-                if (b[i] == 0xFF) break;
+                int i = k * 5;
+                if (!byLength && b[i] == 0xFF) break;
                 int now = (sbyte)b[i + 1];
                 if (now <= 0 || now > 120) continue;
                 res.Add((ThermalName(b[i]), now));
             }
             if (res.Count > 0) break;
+        }
+        // gleichnamige Sensoren durchnummerieren (CPU bleibt eindeutig "CPU")
+        var dup = res.GroupBy(x => x.Item1).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var cnt = new Dictionary<string, int>();
+        for (int j = 0; j < res.Count; j++)
+        {
+            var name = res[j].Item1;
+            if (name == "CPU" || !dup.Contains(name)) continue;
+            cnt[name] = cnt.GetValueOrDefault(name) + 1;
+            res[j] = ($"{name} {cnt[name]}", res[j].Item2);
         }
         return res;
     }
@@ -281,9 +305,11 @@ public sealed class Sensors : IDisposable
         {
             res.Clear();
             int idx = 0;
-            for (int i = 0; i + 3 <= b.Length; i += 3)
+            int n = EntryCount(b, 3, out bool byLength);
+            for (int k = 0; k < n; k++)
             {
-                if (b[i] == 0xFF) break;
+                int i = k * 3;
+                if (!byLength && b[i] == 0xFF) break;
                 int rpm = b[i + 1] | (b[i + 2] << 8);
                 if (rpm > 15000) { res.Clear(); break; }
                 res.Add(($"Lüfter {++idx}" + (b[i] == 0 ? " (CPU)" : ""), rpm));
